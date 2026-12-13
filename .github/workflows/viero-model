@@ -1,0 +1,83 @@
+# Viero Dev uchun jonli model serveri (Ollama + Cloudflare Tunnel)
+# 5 soat 15 daqiqa ishlaydi, keyin o'zini qaytadan ishga tushiradi.
+name: Viero Dev model server
+
+on:
+  workflow_dispatch:          # birinchi marta qo'lda ishga tushiring
+  schedule:
+    - cron: "0 */6 * * *"     # zanjir uzilsa, o'zi tiklaydi (himoya bilan)
+
+permissions:
+  contents: write
+  actions: write              # keyingi runni ishga tushirish uchun
+
+env:
+  MODEL: qwen2.5:3b
+  SERVE_MINUTES: 315          # 5 soat 15 daqiqa, keyin yangi run ochiladi
+  OVERLAP_MINUTES: 10         # eski run yangisi tayyor bo'lguncha yonib turadi
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  serve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      # cron zanjir ishlab turganda ikkinchi nusxa ochmasligi uchun
+      - name: Boshqa run borligini tekshirish
+        if: github.event_name == 'schedule'
+        run: |
+          active=$(gh run list --workflow "${{ github.workflow }}" --status in_progress --json databaseId --jq 'length' -R "${{ github.repository }}")
+          if [ "$active" -gt 1 ]; then
+            echo "Boshqa run ishlayapti, chiqaman."
+            gh run cancel ${{ github.run_id }} -R "${{ github.repository }}"
+            sleep 30
+          fi
+
+      - name: Model keshi
+        uses: actions/cache@v4
+        with:
+          path: ~/.ollama
+          key: ollama-${{ env.MODEL }}
+
+      - name: Ollama o'rnatish va ishga tushirish
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          OLLAMA_ORIGINS="*" nohup ollama serve > ollama.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -s http://127.0.0.1:11434/api/tags > /dev/null && break
+            sleep 2
+          done
+          ollama pull "$MODEL"
+
+      - name: Cloudflare tunnel (tashqaridan ulanish uchun)
+        run: |
+          curl -fsSL -o cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x cloudflared
+          nohup ./cloudflared tunnel --url http://127.0.0.1:11434 > tunnel.log 2>&1 &
+          for i in $(seq 1 30); do
+            URL=$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' tunnel.log | head -1)
+            [ -n "$URL" ] && break
+            sleep 2
+          done
+          echo "URL=$URL" >> $GITHUB_ENV
+          echo "Server manzili: $URL"
+
+      - name: Yangi manzilni repoga yozish
+        run: |
+          echo "$URL" > current_url.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add current_url.txt
+          git commit -m "Yangi server manzili" || true
+          git pull --rebase && git push
+
+      - name: Ishlab turish
+        run: sleep $(( SERVE_MINUTES * 60 ))
+
+      - name: Keyingi runni ishga tushirish
+        run: gh workflow run "${{ github.workflow }}" -R "${{ github.repository }}" --ref "${{ github.ref_name }}"
+
+      - name: Yangisi tayyor bo'lguncha kutish
+        run: sleep $(( OVERLAP_MINUTES * 60 ))
