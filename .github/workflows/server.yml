@@ -1,0 +1,32 @@
+name: 24/7 AI Server
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 */5 * * *' # Har 5 soatda avtomatik qayta ishga tushadi
+
+jobs:
+  run-server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 310 # 5 soat 10 daqiqa ishlaydi (keyingi nusxa bilan ustma-ust tushadi)
+
+    steps:
+      - name: Ollama va Cloudflared o'rnatish
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
+          sudo dpkg -i cloudflared-linux-amd64.deb
+
+      - name: Server va Tunnelni 5 soat ishlatish
+        env:
+          TUNNEL_TOKEN: ${{ secrets.TUNNEL_TOKEN }}
+          OLLAMA_HOST: 0.0.0.0:11434
+          OLLAMA_ORIGINS: "*"
+        run: |
+          ollama serve &
+          sleep 5
+          ollama pull qwen2.5-coder:1.5b
+          cloudflared tunnel run --token "$TUNNEL_TOKEN" &
+          
+          echo "Server ishga tushdi! 5 soat 5 daqiqa faol bo'ladi..."
+          sleep 18300
